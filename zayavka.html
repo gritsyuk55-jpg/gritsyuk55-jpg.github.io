@@ -101,7 +101,7 @@
     catch (e) { try { document.execCommand('copy'); } catch (e2) {} }
   });
   // --- Отправка заявки через серверный прокси (Cloudflare Worker). Токен бота хранится только на сервере ---
-  var FORM_ENDPOINT = ''; // после настройки воркера впишите сюда его адрес, например: 'https://zayavka.imya.workers.dev/'
+  var FORM_ENDPOINT = 'https://zayavka.gritsyuk55.workers.dev/'; // Cloudflare Worker: приём заявок → Telegram
   var sendBtn = document.getElementById('send'), sent = document.getElementById('sent'),
       outHint = document.getElementById('outhint'), lead = document.querySelector('.lead');
   if (FORM_ENDPOINT) {
