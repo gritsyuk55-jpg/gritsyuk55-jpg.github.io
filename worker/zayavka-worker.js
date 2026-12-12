@@ -1,49 +1,108 @@
 // Cloudflare Worker: приём заявок с дом-фундамент.рф и пересылка в Telegram.
 // Токен бота хранится здесь, в секретах Cloudflare, а не в коде страницы.
 //
+// Поддерживает два формата запросов:
+//   1. JSON { text: "..." }                      → sendMessage (текст заявки)
+//   2. multipart/form-data (имя, контакт, файл)  → sendMessage/sendDocument
+//
 // Настройка (см. README-152fz.md):
-//   1. Перевыпустите токен бота в @BotFather (/revoke → /token) — старый токен был виден всем в коде страницы.
-//   2. Разверните воркер: npm i -g wrangler && wrangler deploy
-//   3. Задайте секреты:  wrangler secret put BOT_TOKEN    (токен вида 123456:ABC...)
-//                        wrangler secret put TG_CHAT     (ваш chat_id)
-//   4. Впишите адрес воркера в FORM_ENDPOINT в zayavka.html и kviz.html.
+//   wrangler deploy   (из папки worker, конфиг wrangler.toml)
+//   wrangler secret put BOT_TOKEN
+//   wrangler secret put TG_CHAT
+
+const SITE_ORIGIN = 'https://xn----8sbkbg2bdfec6cfm.xn--p1ai';
+
+function corsHeaders() {
+  return {
+    'Access-Control-Allow-Origin': SITE_ORIGIN,
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  };
+}
+
+async function sendText(env, text) {
+  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: env.TG_CHAT, text: text.slice(0, 4000) }),
+  });
+  return r.json().catch(() => ({ ok: false }));
+}
+
+async function sendDocument(env, text, file) {
+  const fd = new FormData();
+  fd.append('chat_id', env.TG_CHAT);
+  if (text) fd.append('caption', text.slice(0, 1000));
+  fd.append('document', file, file.name || 'proekt.pdf');
+  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendDocument`, {
+    method: 'POST',
+    body: fd,
+  });
+  return r.json().catch(() => ({ ok: false }));
+}
+
+function json(body, status) {
+  return new Response(JSON.stringify(body), {
+    status: status || (body.ok ? 200 : 502),
+    headers: { ...corsHeaders(), 'Content-Type': 'application/json' },
+  });
+}
 
 export default {
   async fetch(request, env) {
-    const cors = {
-      'Access-Control-Allow-Origin': 'https://xn----8sbkbg2bdfec6cfm.xn--p1ai',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    };
-
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: cors });
+      return new Response(null, { status: 204, headers: corsHeaders() });
     }
     if (request.method !== 'POST') {
-      return new Response('Method Not Allowed', { status: 405, headers: cors });
+      return new Response('Method Not Allowed', { status: 405, headers: corsHeaders() });
     }
 
-    let text = '';
-    try {
-      const data = await request.json();
-      text = String(data.text || '').slice(0, 3500);
-    } catch (e) { /* пустое тело */ }
-    if (!text) {
-      return new Response(JSON.stringify({ ok: false, error: 'empty' }), {
-        status: 400, headers: { ...cors, 'Content-Type': 'application/json' },
-      });
+    const ctype = request.headers.get('Content-Type') || '';
+
+    // 1. JSON-заявка (текст): старые формы и квиз
+    if (ctype.includes('application/json')) {
+      let text = '';
+      try {
+        const data = await request.json();
+        text = String(data.text || '').slice(0, 4000);
+      } catch (e) { /* пустое тело */ }
+      if (!text) return json({ ok: false, error: 'empty' }, 400);
+      const result = await sendText(env, text);
+      return json({ ok: !!result.ok });
     }
 
-    const tg = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: env.TG_CHAT, text }),
-    });
-    const result = await tg.json().catch(() => ({ ok: false }));
+    // 2. Форма с полями и (опционально) файлом проекта
+    if (ctype.includes('multipart/form-data')) {
+      let name = '', contact = '', comment = '', source = '';
+      let file = null;
+      try {
+        const form = await request.formData();
+        name = String(form.get('name') || '').slice(0, 200);
+        contact = String(form.get('contact') || '').slice(0, 200);
+        comment = String(form.get('comment') || '').slice(0, 1500);
+        source = String(form.get('source') || '').slice(0, 100);
+        const f = form.get('file');
+        if (f && typeof f === 'object' && 'arrayBuffer' in f && f.size > 0) {
+          // до 20 МБ — ограничение Telegram на документы-бота без Extra
+          if (f.size <= 20 * 1024 * 1024) file = f;
+        }
+      } catch (e) {
+        return json({ ok: false, error: 'form', detail: String(e && e.message || e).slice(0, 300) }, 400);
+      }
+      if (!contact) return json({ ok: false, error: 'contact' }, 400);
 
-    return new Response(JSON.stringify({ ok: !!result.ok }), {
-      status: result.ok ? 200 : 502,
-      headers: { ...cors, 'Content-Type': 'application/json' },
-    });
+      const lines = ['Заявка с сайта Дома@Фундаменты'];
+      if (source) lines.push(`Форма: ${source}`);
+      if (name) lines.push(`Имя: ${name}`);
+      lines.push(`Контакт: ${contact}`);
+      if (comment) lines.push(`Комментарий: ${comment}`);
+
+      const result = file
+        ? await sendDocument(env, lines.join('\n'), file)
+        : await sendText(env, lines.join('\n'));
+      return json({ ok: !!result.ok });
+    }
+
+    return json({ ok: false, error: 'unsupported content type' }, 400);
   },
 };
