@@ -73,7 +73,7 @@ export default {
 
     // 2. Форма с полями и (опционально) файлом проекта
     if (ctype.includes('multipart/form-data')) {
-      let name = '', contact = '', comment = '', source = '';
+      let name = '', contact = '', comment = '', source = '', way = '';
       let file = null;
       try {
         const form = await request.formData();
@@ -81,6 +81,7 @@ export default {
         contact = String(form.get('contact') || '').slice(0, 200);
         comment = String(form.get('comment') || '').slice(0, 1500);
         source = String(form.get('source') || '').slice(0, 100);
+        way = String(form.get('way') || '').slice(0, 40);
         const f = form.get('file');
         if (f && typeof f === 'object' && 'arrayBuffer' in f && f.size > 0) {
           // до 20 МБ — ограничение Telegram на документы-бота без Extra
@@ -95,6 +96,7 @@ export default {
       if (source) lines.push(`Форма: ${source}`);
       if (name) lines.push(`Имя: ${name}`);
       lines.push(`Контакт: ${contact}`);
+      if (way) lines.push(`Куда ответить: ${way}`);
       if (comment) lines.push(`Комментарий: ${comment}`);
 
       const result = file
