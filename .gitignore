@@ -1,0 +1,8 @@
+# Системные файлы
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Локальные директории
+/node_modules/
+/venv/
